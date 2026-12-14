@@ -49,8 +49,10 @@ Allowed merchant values: `amazon`, `meesho`, `other`. Affiliate network values: 
 
 - Register a published Reel/media ID against its exact Meesho product in the dashboard.
 - Use keyword `link` (or another simple keyword) in the Reel caption.
+- Publish an approved Reel from a public HTTPS MP4 URL with `scripts/publish_meesho_reel.py`; it automatically connects the returned Reel ID to the exact Meesho product.
 - Run `python scripts/scan_instagram_comments.py` for a dry-run scan; it sends no DMs.
-- Live sending requires Meta API authorization and the explicit `SMARTFINDS_IG_SEND_ENABLED=true` opt-in plus `META_IG_ACCESS_TOKEN`.
+- Live publishing requires Meta API authorization and `SMARTFINDS_IG_PUBLISH_ENABLED=true`; live comment DMs separately require `SMARTFINDS_IG_SEND_ENABLED=true` plus `META_IG_ACCESS_TOKEN`.
+- Meta must be able to fetch the video from a public HTTPS URL; local files are not directly accepted by the URL-based publish flow.
 - Meta's current docs say the comments webhook does not support Reels, so this implementation polls the official media comments endpoint instead. Keep polling conservative.
 - No live Instagram connection has been verified yet. See [Meesho Instagram automation](docs/MEESHO-INSTAGRAM-AUTOMATION.md).
 
