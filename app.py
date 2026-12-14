@@ -10,7 +10,7 @@ ROOT=Path(__file__).resolve().parent
 DB=Path(os.environ.get("SMART_FINDS_DB", ROOT/"data"/"smart_finds.sqlite3"))
 HOST=os.environ.get("SMART_FINDS_HOST","127.0.0.1")
 PORT=int(os.environ.get("SMART_FINDS_PORT","8787"))
-GENERIC_DISCLOSURE="Affiliate link: I may earn a commission if you buy through this link, at no extra cost to you."
+GENERIC_DISCLOSURE="Affiliate link: I may earn a commission if you buy through this link, at no extra cost to you.\\n\\nAs an Amazon Associate I earn from qualifying purchases."
 NETWORKS={"amazon":"Amazon Associates","meesho":"Meesho Affiliate","none":"No affiliate link"}
 MERCHANTS={"amazon","meesho","other"}
 
@@ -64,7 +64,7 @@ def draft(p):
     base=("A find to explore in "+category.lower()+": "+title+". "
           "Check the product listing for current specifications, price, availability, and seller details.")
     if p.get("notes"): base+="\n\nDetails to verify: "+p["notes"]
-    disclosure=GENERIC_DISCLOSURE if p.get("affiliate_url") else "No affiliate link added yet. Add and verify one before sharing."
+    disclosure=(("As an Amazon Associate I earn from qualifying purchases. #ad" if p.get("affiliate_network")=="amazon" else GENERIC_DISCLOSURE) if p.get("affiliate_url") else "No affiliate link added yet. Add and verify one before sharing.")
     caption=base+"\n\n"+disclosure
     tags=["#SmartFindsHub","#"+re.sub(r"[^A-Za-z0-9]","",category.title())+"Finds"]
     return {
