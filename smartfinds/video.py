@@ -45,7 +45,7 @@ def main():
             f"fontsize=27:x=55:y=h-95[outv]"
         )
         run([ffmpeg,"-y","-loop","1","-i",str(product),"-loop","1","-i",str(avatar),
-             "-i",str(wav),"-filter_complex",vf,"-map","0:v:0","-map","2:a:0",
+             "-i",str(wav),"-filter_complex",vf,"-map","[outv]","-map","2:a:0",
              "-shortest","-t","60","-r","30","-c:v","libx264","-pix_fmt","yuv420p",
              "-c:a","aac","-b:a","128k","-movflags","+faststart",str(output)])
     print(f"Created {output}")
