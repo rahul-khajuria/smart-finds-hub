@@ -10,7 +10,7 @@ ROOT=Path(__file__).resolve().parent
 DB=Path(os.environ.get("SMART_FINDS_DB", ROOT/"data"/"smart_finds.sqlite3"))
 HOST=os.environ.get("SMART_FINDS_HOST","127.0.0.1")
 PORT=int(os.environ.get("SMART_FINDS_PORT","8787"))
-GENERIC_DISCLOSURE="Affiliate link: I may earn a commission if you buy through this link, at no extra cost to you.\\n\\nAs an Amazon Associate I earn from qualifying purchases."
+GENERIC_DISCLOSURE="Affiliate link: I may earn a commission if you buy through this link, at no extra cost to you."
 NETWORKS={"amazon":"Amazon Associates","meesho":"Meesho Affiliate","none":"No affiliate link"}
 MERCHANTS={"amazon","meesho","other"}
 
