@@ -42,7 +42,7 @@ def main():
             f"drawtext=text='{args.title.replace(chr(39), chr(92)+chr(39))[:70]}':"
             f"fontcolor=white:fontsize=54:x=55:y=70:box=0,"
             f"drawtext=text='Smart Finds Hub  |  Affiliate':fontcolor=white@0.9:"
-            f"fontsize=27:x=55:y=h-95"
+            f"fontsize=27:x=55:y=h-95[outv]"
         )
         run([ffmpeg,"-y","-loop","1","-i",str(product),"-loop","1","-i",str(avatar),
              "-i",str(wav),"-filter_complex",vf,"-map","0:v:0","-map","2:a:0",
