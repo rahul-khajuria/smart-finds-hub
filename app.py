@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local-only Smart Finds Hub product workspace; Python standard library only."""
+"""Local-first multi-merchant Smart Finds Hub workspace."""
 import csv, io, json, os, re, sqlite3, uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,7 +10,10 @@ ROOT=Path(__file__).resolve().parent
 DB=Path(os.environ.get("SMART_FINDS_DB", ROOT/"data"/"smart_finds.sqlite3"))
 HOST=os.environ.get("SMART_FINDS_HOST","127.0.0.1")
 PORT=int(os.environ.get("SMART_FINDS_PORT","8787"))
-DISCLOSURE="As an Amazon Associate I earn from qualifying purchases."
+GENERIC_DISCLOSURE="Affiliate link: I may earn a commission if you buy through this link, at no extra cost to you."
+NETWORKS={"amazon":"Amazon Associates","meesho":"Meesho Affiliate","none":"No affiliate link"}
+MERCHANTS={"amazon","meesho","other"}
+
 def stamp(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 def dbopen():
     DB.parent.mkdir(parents=True,exist_ok=True)
@@ -20,93 +23,139 @@ def dbopen():
       affiliate_url TEXT NOT NULL,image_url TEXT NOT NULL,category TEXT DEFAULT '',
       notes TEXT DEFAULT '',source TEXT DEFAULT 'manual',status TEXT DEFAULT 'draft',
       content_json TEXT DEFAULT '{}',created_at TEXT NOT NULL,updated_at TEXT NOT NULL)""")
+    cols={r["name"] for r in db.execute("PRAGMA table_info(products)")}
+    for name,ddl in [
+      ("merchant","TEXT NOT NULL DEFAULT 'amazon'"),
+      ("product_url","TEXT NOT NULL DEFAULT ''"),
+      ("affiliate_network","TEXT NOT NULL DEFAULT 'amazon'"),
+    ]:
+        if name not in cols: db.execute("ALTER TABLE products ADD COLUMN "+name+" "+ddl)
+    db.execute("UPDATE products SET product_url=amazon_url WHERE product_url=''")
     db.commit(); return db
-def url(value,label):
-    p=urlparse((value or '').strip())
-    if p.scheme not in ('http','https') or not p.netloc: raise ValueError(label+' must be a valid http(s) URL.')
-    return value.strip()
+
+def url(value,label,required=True):
+    value=(value or "").strip()
+    if not value and not required: return ""
+    p=urlparse(value)
+    if p.scheme not in ("http","https") or not p.netloc: raise ValueError(label+" must be a valid http(s) URL.")
+    return value
+
 def clean(p):
-    title=str(p.get('title','')).strip()
-    if not title: raise ValueError('Product title is required.')
-    amazon=url(p.get('amazon_url'),'Amazon URL')
-    return dict(title=title[:180],amazon_url=amazon,
-      affiliate_url=url(p.get('affiliate_url') or amazon,'Affiliate URL'),
-      image_url=url(p.get('image_url'),'Image URL'),
-      category=str(p.get('category','')).strip()[:80],
-      notes=str(p.get('notes','')).strip()[:2000])
+    title=str(p.get("title","")).strip()
+    if not title: raise ValueError("Product title is required.")
+    merchant=str(p.get("merchant") or "amazon").lower().strip()
+    if merchant not in MERCHANTS: raise ValueError("Merchant must be Amazon, Meesho, or Other.")
+    product_url=url(p.get("product_url") or p.get("amazon_url"),"Product URL")
+    network=str(p.get("affiliate_network") or ("amazon" if merchant=="amazon" else "meesho" if merchant=="meesho" else "none")).lower()
+    if network not in NETWORKS: raise ValueError("Unsupported affiliate network.")
+    affiliate_url=url(p.get("affiliate_url"),"Affiliate URL",required=False)
+    if network!="none" and not affiliate_url: raise ValueError("Add your generated affiliate URL or select No affiliate link.")
+    if network=="none": affiliate_url=""
+    return dict(title=title[:180],merchant=merchant,product_url=product_url,
+      amazon_url=product_url if merchant=="amazon" else "",
+      affiliate_network=network,affiliate_url=affiliate_url,
+      image_url=url(p.get("image_url"),"Image URL"),
+      category=str(p.get("category","")).strip()[:80],
+      notes=str(p.get("notes","")).strip()[:2000])
+
 def draft(p):
-    category=p['category'] or 'Everyday Finds'
-    text='Looking for ideas in '+category.lower()+'? Take a closer look at '+p['title']+'. Check the product details, features, and latest availability on Amazon before deciding.'
-    if p['notes']: text+='\n\nDetails to review: '+p['notes']
-    text+='\n\n'+DISCLOSURE
-    return dict(social_title=p['title'][:100],caption=text[:2000],
-      pinterest_description=text[:800],hashtags=['#SmartFindsHub','#AmazonFinds'],
-      disclosure=DISCLOSURE,review_note='Verify product facts, image rights, current price, and affiliate URL before approval. Do not claim personal use.',generated_at=stamp())
+    category=p.get("category") or "Everyday Finds"
+    title=p["title"]
+    base=("A find to explore in "+category.lower()+": "+title+". "
+          "Check the product listing for current specifications, price, availability, and seller details.")
+    if p.get("notes"): base+="\n\nDetails to verify: "+p["notes"]
+    disclosure=(("As an Amazon Associate I earn from qualifying purchases. #ad" if p.get("affiliate_network")=="amazon" else GENERIC_DISCLOSURE) if p.get("affiliate_url") else "No affiliate link added yet. Add and verify one before sharing.")
+    caption=base+"\n\n"+disclosure
+    tags=["#SmartFindsHub","#"+re.sub(r"[^A-Za-z0-9]","",category.title())+"Finds"]
+    return {
+      "social":{"instagram":{"caption":caption+"\n\n"+" ".join(tags),"format":"Reel or feed caption"},
+                "facebook":{"caption":caption,"format":"Page post"},
+                "pinterest":{"title":title[:100],"description":caption[:800],"format":"Pin"}},
+      "hashtags":tags,"disclosure":disclosure,
+      "review_note":"Verify product facts, image rights, affiliate URL, and current price before approval. Do not claim personal use or guaranteed results.",
+      "publishing_blocked":not bool(p.get("affiliate_url")),
+      "generated_at":stamp()
+    }
+
 def item(row):
-    x=dict(row); x['content']=json.loads(x.pop('content_json') or '{}'); return x
+    x=dict(row); x["content"]=json.loads(x.pop("content_json") or "{}"); return x
+
 class Handler(BaseHTTPRequestHandler):
     def sendj(self,obj,status=200):
         b=json.dumps(obj,ensure_ascii=False).encode(); self.send_response(status)
-        self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(b)
+        self.send_header("Content-Type","application/json; charset=utf-8"); self.send_header("Content-Length",str(len(b)))
+        self.send_header("Cache-Control","no-store"); self.end_headers(); self.wfile.write(b)
     def body(self):
-        n=int(self.headers.get('Content-Length','0'))
-        if n>1000000: raise ValueError('Request too large.')
-        return json.loads(self.rfile.read(n) or b'{}')
+        n=int(self.headers.get("Content-Length","0"))
+        if n>1000000: raise ValueError("Request too large.")
+        return json.loads(self.rfile.read(n) or b"{}")
     def do_GET(self):
         path=urlparse(self.path).path
-        if path=='/':
-            f=ROOT/'web'/'index.html'
-            if not f.exists(): return self.sendj({'error':'Dashboard missing'},404)
-            b=f.read_bytes(); self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.end_headers(); return self.wfile.write(b)
-        if path=='/health': return self.sendj({'ok':True,'mode':'local'})
-        if path=='/api/products':
-            with dbopen() as d: rows=d.execute('SELECT * FROM products ORDER BY created_at DESC').fetchall()
-            return self.sendj({'products':[item(r) for r in rows]})
-        m=re.fullmatch(r'/api/products/([0-9a-f-]+)',path)
+        if path=="/":
+            f=ROOT/"web"/"index.html"
+            if not f.exists(): return self.sendj({"error":"Dashboard missing"},404)
+            b=f.read_bytes(); self.send_response(200); self.send_header("Content-Type","text/html; charset=utf-8")
+            self.send_header("Content-Length",str(len(b))); self.end_headers(); return self.wfile.write(b)
+        if path=="/health": return self.sendj({"ok":True,"mode":"local","merchants":sorted(MERCHANTS),"social_channels":["instagram","facebook","pinterest"]})
+        if path=="/api/products":
+            with dbopen() as d: rows=d.execute("SELECT * FROM products ORDER BY created_at DESC").fetchall()
+            return self.sendj({"products":[item(r) for r in rows]})
+        m=re.fullmatch(r"/api/products/([0-9a-f-]+)",path)
         if m:
-            with dbopen() as d: row=d.execute('SELECT * FROM products WHERE id=?',(m.group(1),)).fetchone()
-            return self.sendj({'product':item(row)} if row else {'error':'Not found'},200 if row else 404)
-        return self.sendj({'error':'Not found'},404)
+            with dbopen() as d: row=d.execute("SELECT * FROM products WHERE id=?",(m.group(1),)).fetchone()
+            return self.sendj({"product":item(row)} if row else {"error":"Not found"},200 if row else 404)
+        return self.sendj({"error":"Not found"},404)
     def do_POST(self):
         path=urlparse(self.path).path
         try:
-            if path=='/api/products':
+            if path=="/api/products":
                 p=clean(self.body()); pid=str(uuid.uuid4()); t=stamp()
-                with dbopen() as d: d.execute('INSERT INTO products(id,title,amazon_url,affiliate_url,image_url,category,notes,source,status,content_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(pid,p['title'],p['amazon_url'],p['affiliate_url'],p['image_url'],p['category'],p['notes'],'manual','draft','{}',t,t))
-                return self.sendj({'id':pid,'message':'Saved'},201)
-            if path=='/api/import/csv':
-                reader=csv.DictReader(io.StringIO(str(self.body().get('csv',''))))
-                if not reader.fieldnames or not {'title','amazon_url','image_url'}.issubset(reader.fieldnames): raise ValueError('CSV headers required: title, amazon_url, image_url. Optional: affiliate_url, category, notes.')
+                with dbopen() as d:
+                    d.execute("""INSERT INTO products(id,title,amazon_url,affiliate_url,image_url,category,notes,source,status,content_json,created_at,updated_at,merchant,product_url,affiliate_network)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",(pid,p["title"],p["amazon_url"],p["affiliate_url"],p["image_url"],p["category"],p["notes"],"manual","draft","{}",t,t,p["merchant"],p["product_url"],p["affiliate_network"]))
+                return self.sendj({"id":pid,"message":"Saved"},201)
+            if path=="/api/import/csv":
+                reader=csv.DictReader(io.StringIO(str(self.body().get("csv",""))))
+                if not reader.fieldnames or not {"title","product_url","image_url"}.issubset(reader.fieldnames):
+                    raise ValueError("CSV headers required: title, product_url, image_url. Optional: merchant, affiliate_network, affiliate_url, category, notes. Legacy amazon_url is also accepted.")
                 added=0; errors=[]
                 with dbopen() as d:
                     for line,row in enumerate(reader,2):
                         try:
+                            if not row.get("product_url"): row["product_url"]=row.get("amazon_url","")
                             p=clean(row); pid=str(uuid.uuid4()); t=stamp()
-                            d.execute('INSERT INTO products(id,title,amazon_url,affiliate_url,image_url,category,notes,source,status,content_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(pid,p['title'],p['amazon_url'],p['affiliate_url'],p['image_url'],p['category'],p['notes'],'csv','candidate','{}',t,t)); added+=1
-                        except Exception as e: errors.append({'line':line,'error':str(e)})
-                return self.sendj({'imported':added,'errors':errors})
-            m=re.fullmatch(r'/api/products/([0-9a-f-]+)/draft',path)
+                            d.execute("""INSERT INTO products(id,title,amazon_url,affiliate_url,image_url,category,notes,source,status,content_json,created_at,updated_at,merchant,product_url,affiliate_network)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",(pid,p["title"],p["amazon_url"],p["affiliate_url"],p["image_url"],p["category"],p["notes"],"csv","candidate","{}",t,t,p["merchant"],p["product_url"],p["affiliate_network"]))
+                            added+=1
+                        except Exception as e: errors.append({"line":line,"error":str(e)})
+                return self.sendj({"imported":added,"errors":errors})
+            m=re.fullmatch(r"/api/products/([0-9a-f-]+)/draft",path)
             if m:
                 with dbopen() as d:
-                    row=d.execute('SELECT * FROM products WHERE id=?',(m.group(1),)).fetchone()
-                    if not row: return self.sendj({'error':'Not found'},404)
-                    c=draft(dict(row)); d.execute("UPDATE products SET content_json=?,status='review',updated_at=? WHERE id=?",(json.dumps(c,ensure_ascii=False),stamp(),m.group(1)))
-                return self.sendj({'content':c,'status':'review'})
-        except (ValueError,json.JSONDecodeError) as e: return self.sendj({'error':str(e)},400)
-        except Exception as e: return self.sendj({'error':'Server error: '+str(e)},500)
-        return self.sendj({'error':'Not found'},404)
+                    row=d.execute("SELECT * FROM products WHERE id=?",(m.group(1),)).fetchone()
+                    if not row: return self.sendj({"error":"Not found"},404)
+                    p=dict(row); c=draft(p); d.execute("UPDATE products SET content_json=?,status='review',updated_at=? WHERE id=?",(json.dumps(c,ensure_ascii=False),stamp(),m.group(1)))
+                return self.sendj({"content":c,"status":"review"})
+        except (ValueError,json.JSONDecodeError) as e: return self.sendj({"error":str(e)},400)
+        except Exception as e: return self.sendj({"error":"Server error: "+str(e)},500)
+        return self.sendj({"error":"Not found"},404)
     def do_PATCH(self):
-        m=re.fullmatch(r'/api/products/([0-9a-f-]+)/status',urlparse(self.path).path)
-        if not m: return self.sendj({'error':'Not found'},404)
+        m=re.fullmatch(r"/api/products/([0-9a-f-]+)/status",urlparse(self.path).path)
+        if not m: return self.sendj({"error":"Not found"},404)
         try:
-            s=str(self.body().get('status',''))
-            if s not in ('draft','candidate','review','approved','archived'): raise ValueError('Invalid status.')
-            with dbopen() as d: cur=d.execute('UPDATE products SET status=?,updated_at=? WHERE id=?',(s,stamp(),m.group(1)))
-            return self.sendj({'status':s} if cur.rowcount else {'error':'Not found'},200 if cur.rowcount else 404)
-        except ValueError as e: return self.sendj({'error':str(e)},400)
+            s=str(self.body().get("status",""))
+            if s not in ("draft","candidate","review","approved","archived"): raise ValueError("Invalid status.")
+            with dbopen() as d:
+                row=d.execute("SELECT affiliate_url,content_json FROM products WHERE id=?",(m.group(1),)).fetchone()
+                if not row: return self.sendj({"error":"Not found"},404)
+                if s=="approved" and not row["affiliate_url"]: raise ValueError("Cannot approve: add a verified affiliate URL first.")
+                cur=d.execute("UPDATE products SET status=?,updated_at=? WHERE id=?",(s,stamp(),m.group(1)))
+            return self.sendj({"status":s})
+        except ValueError as e: return self.sendj({"error":str(e)},400)
     def log_message(self,fmt,*args): print(stamp(),fmt%args)
-if __name__=='__main__':
+
+if __name__=="__main__":
     dbopen().close()
-    print('Smart Finds Hub: http://'+HOST+':'+str(PORT))
-    print('Local-only by default. Do not expose this server directly to the internet.')
+    print("Smart Finds Hub: http://"+HOST+":"+str(PORT))
+    print("Local-only by default. Do not expose this server directly to the internet.")
     ThreadingHTTPServer((HOST,PORT),Handler).serve_forever()
