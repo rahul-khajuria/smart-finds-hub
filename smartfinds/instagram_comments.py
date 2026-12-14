@@ -90,7 +90,7 @@ def build_private_reply(product_title, affiliate_url, disclosure):
     note = str(disclosure or "").strip()[:240]
     message = f"Here is the Meesho link for {title}: {affiliate_url.strip()}"
     if note:
-        message += f"\\n\\n{note}"
+        message += f"\n\n{note}"
     if len(message) > 1000:
         raise ValueError("Private reply exceeds the 1000-character safety limit.")
     return message
