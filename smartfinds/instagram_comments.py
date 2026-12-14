@@ -56,7 +56,7 @@ def keyword_matches(comment_text, keywords):
     text = (comment_text or "").casefold()
     for keyword in keywords:
         word = str(keyword).strip().casefold()
-        if word and re.search(r"(?<!\\w)" + re.escape(word) + r"(?!\\w)", text):
+        if word and re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", text):
             return True
     return False
 
@@ -132,7 +132,7 @@ def send_private_reply(comment_id, message, access_token=None, graph_version=Non
     version = graph_version or os.getenv("META_GRAPH_VERSION", "v27.0")
     if not token:
         raise RuntimeError("META_IG_ACCESS_TOKEN is not configured.")
-    if not re.fullmatch(r"v\\d+\\.\\d+", version):
+    if not re.fullmatch(r"v\d+\.\d+", version):
         raise ValueError("Invalid Meta Graph API version.")
     url = f"https://graph.facebook.com/{version}/{urllib.parse.quote(str(comment_id), safe='')}/private_replies"
     body = urllib.parse.urlencode({"message": message, "access_token": token}).encode()
