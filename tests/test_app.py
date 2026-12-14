@@ -47,7 +47,8 @@ class ProductWorkspaceTests(unittest.TestCase):
         })
         content = app.draft(product)
         self.assertEqual(set(content["social"]), {"instagram", "facebook", "pinterest"})
-        self.assertIn("As an Amazon Associate I earn from qualifying purchases.", content["social"]["instagram"]["caption"])\n        self.assertIn("#ad", content["social"]["instagram"]["caption"])
+        self.assertIn("As an Amazon Associate I earn from qualifying purchases.", content["social"]["instagram"]["caption"])
+        self.assertIn("#ad", content["social"]["instagram"]["caption"])
         self.assertIn("Adjustable neck", content["social"]["facebook"]["caption"])
         self.assertFalse(content["publishing_blocked"])
 
