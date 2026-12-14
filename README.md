@@ -45,6 +45,15 @@ Allowed merchant values: `amazon`, `meesho`, `other`. Affiliate network values: 
 - POST /api/products/{id}/draft
 - PATCH /api/products/{id}/status (draft, candidate, review, approved, archived)
 
+## Meesho Instagram Reel comment-to-DM (Business account)
+
+- Register a published Reel/media ID against its exact Meesho product in the dashboard.
+- Use keyword `link` (or another simple keyword) in the Reel caption.
+- Run `python scripts/scan_instagram_comments.py` for a dry-run scan; it sends no DMs.
+- Live sending requires Meta API authorization and the explicit `SMARTFINDS_IG_SEND_ENABLED=true` opt-in plus `META_IG_ACCESS_TOKEN`.
+- Meta's current docs say the comments webhook does not support Reels, so this implementation polls the official media comments endpoint instead. Keep polling conservative.
+- No live Instagram connection has been verified yet. See [Meesho Instagram automation](docs/MEESHO-INSTAGRAM-AUTOMATION.md).
+
 ## Publishing status
 
 Social publishing adapters are still disabled until official Meta and Pinterest API access, OAuth scopes, app review, and account eligibility are verified. The current workspace generates content; it does not claim to publish to your live Instagram, Facebook, or Pinterest pages. Never mark a post published without a confirmed platform post ID and permalink.
