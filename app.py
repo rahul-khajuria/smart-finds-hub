@@ -31,6 +31,10 @@ def dbopen():
     ]:
         if name not in cols: db.execute("ALTER TABLE products ADD COLUMN "+name+" "+ddl)
     db.execute("UPDATE products SET product_url=amazon_url WHERE product_url=''")
+    db.execute("""CREATE TABLE IF NOT EXISTS instagram_reels (
+      media_id TEXT PRIMARY KEY, product_id TEXT NOT NULL, keyword TEXT NOT NULL DEFAULT 'link',
+      status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL,
+      FOREIGN KEY(product_id) REFERENCES products(id))""")
     db.commit(); return db
 
 def url(value,label,required=True):
@@ -100,6 +104,11 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/api/products":
             with dbopen() as d: rows=d.execute("SELECT * FROM products ORDER BY created_at DESC").fetchall()
             return self.sendj({"products":[item(r) for r in rows]})
+        if path=="/api/instagram/reels":
+            with dbopen() as d:
+                rows=d.execute("""SELECT r.media_id,r.product_id,r.keyword,r.status,r.created_at,p.title,p.affiliate_url
+                  FROM instagram_reels r JOIN products p ON p.id=r.product_id ORDER BY r.created_at DESC""").fetchall()
+            return self.sendj({"reels":[dict(r) for r in rows]})
         m=re.fullmatch(r"/api/products/([0-9a-f-]+)",path)
         if m:
             with dbopen() as d: row=d.execute("SELECT * FROM products WHERE id=?",(m.group(1),)).fetchone()
@@ -114,6 +123,26 @@ class Handler(BaseHTTPRequestHandler):
                     d.execute("""INSERT INTO products(id,title,amazon_url,affiliate_url,image_url,category,notes,source,status,content_json,created_at,updated_at,merchant,product_url,affiliate_network)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",(pid,p["title"],p["amazon_url"],p["affiliate_url"],p["image_url"],p["category"],p["notes"],"manual","draft","{}",t,t,p["merchant"],p["product_url"],p["affiliate_network"]))
                 return self.sendj({"id":pid,"message":"Saved"},201)
+            if path=="/api/instagram/reels":
+                data=self.body()
+                media_id=str(data.get("media_id","")).strip()
+                product_id=str(data.get("product_id","")).strip()
+                keyword=str(data.get("keyword","link")).strip().lower()
+                if not media_id or not re.fullmatch(r"[0-9A-Za-z_]+",media_id):
+                    raise ValueError("Enter the published Instagram media/Reel ID.")
+                if not keyword or len(keyword)>32 or not re.fullmatch(r"[a-z0-9_-]+",keyword):
+                    raise ValueError("Keyword must contain 1-32 letters, numbers, hyphens, or underscores.")
+                with dbopen() as d:
+                    product=d.execute("SELECT id,merchant,affiliate_network,affiliate_url,status FROM products WHERE id=?",(product_id,)).fetchone()
+                    if not product: raise ValueError("Select an existing product.")
+                    if product["merchant"]!="meesho" or product["affiliate_network"]!="meesho":
+                        raise ValueError("This Reel automation is currently Meesho-only.")
+                    if not product["affiliate_url"]: raise ValueError("Product needs a Meesho affiliate URL.")
+                    d.execute("""INSERT INTO instagram_reels(media_id,product_id,keyword,status,created_at)
+                      VALUES(?,?,?,'active',?) ON CONFLICT(media_id) DO UPDATE SET
+                      product_id=excluded.product_id,keyword=excluded.keyword,status='active'""",
+                      (media_id,product_id,keyword,stamp()))
+                return self.sendj({"message":"Reel connected to Meesho product.","media_id":media_id},201)
             if path=="/api/import/csv":
                 reader=csv.DictReader(io.StringIO(str(self.body().get("csv",""))))
                 if not reader.fieldnames or not {"title","product_url","image_url"}.issubset(reader.fieldnames):

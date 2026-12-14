@@ -90,7 +90,7 @@ def build_private_reply(product_title, affiliate_url, disclosure):
     note = str(disclosure or "").strip()[:240]
     message = f"Here is the Meesho link for {title}: {affiliate_url.strip()}"
     if note:
-        message += f"\\n\\n{note}"
+        message += f"\n\n{note}"
     if len(message) > 1000:
         raise ValueError("Private reply exceeds the 1000-character safety limit.")
     return message
@@ -145,3 +145,86 @@ def send_private_reply(comment_id, message, access_token=None, graph_version=Non
     if not isinstance(result, dict) or not result.get("id"):
         raise RuntimeError("Meta did not return a private reply ID.")
     return str(result["id"])
+
+
+def fetch_media_comments(media_id, access_token=None, graph_version=None, max_pages=5):
+    """Poll comments on a published media/Reel through the official Graph API."""
+    token = access_token or os.getenv("META_IG_ACCESS_TOKEN", "")
+    version = graph_version or os.getenv("META_GRAPH_VERSION", "v27.0")
+    if not token:
+        raise RuntimeError("META_IG_ACCESS_TOKEN is not configured.")
+    if not re.fullmatch(r"v\d+\.\d+", version):
+        raise ValueError("Invalid Meta Graph API version.")
+    base = f"https://graph.facebook.com/{version}/{urllib.parse.quote(str(media_id), safe='')}/comments"
+    params = {"fields": "id,text,timestamp,username,from", "limit": "100", "access_token": token}
+    next_url = base + "?" + urllib.parse.urlencode(params)
+    comments = []
+    for _ in range(max(1, min(int(max_pages), 10))):
+        request = urllib.request.Request(next_url, headers={"Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                data = json.loads(response.read().decode("utf-8"))
+        except (HTTPError, URLError, TimeoutError) as exc:
+            raise RuntimeError(f"Meta comment fetch failed: {exc}") from exc
+        if not isinstance(data, dict) or "data" not in data:
+            raise RuntimeError("Meta returned an unexpected comments response.")
+        for row in data.get("data", []):
+            user = row.get("from") or {}
+            comments.append({
+                "comment_id": str(row.get("id") or ""),
+                "media_id": str(media_id),
+                "text": str(row.get("text") or ""),
+                "user_id": str(user.get("id") or ""),
+                "username": str(row.get("username") or user.get("username") or ""),
+                "timestamp": row.get("timestamp"),
+            })
+        next_url = (data.get("paging") or {}).get("next")
+        if not next_url:
+            break
+        # Only follow HTTPS Graph API pagination URLs.
+        parsed_next = urllib.parse.urlparse(next_url)
+        if parsed_next.scheme != "https" or parsed_next.netloc not in {"graph.facebook.com", "graph.instagram.com"}:
+            raise RuntimeError("Meta returned an unsafe pagination URL.")
+    return comments
+
+
+def scan_registered_reel(db_path, media_id, product_id, keywords=None, disclosure=None, dry_run=True):
+    """Poll a registered Reel and optionally send matching one-time private replies."""
+    keywords = keywords or ["link"]
+    with sqlite3.connect(db_path) as db:
+        db.row_factory = sqlite3.Row
+        product = db.execute(
+            "SELECT id,title,affiliate_url,merchant,affiliate_network FROM products WHERE id=?",
+            (str(product_id),),
+        ).fetchone()
+    if not product:
+        raise ValueError("Registered Reel product does not exist.")
+    if product["merchant"] != "meesho" or product["affiliate_network"] != "meesho":
+        raise ValueError("This automation currently supports Meesho products only.")
+    if not product["affiliate_url"]:
+        raise ValueError("Meesho affiliate URL is missing.")
+    init_store(db_path)
+    comments = fetch_media_comments(media_id)
+    results = []
+    for comment in comments:
+        cid = comment["comment_id"]
+        if not cid or not keyword_matches(comment["text"], keywords):
+            continue
+        if not within_private_reply_window(comment["timestamp"]):
+            results.append({"comment_id": cid, "status": "outside_reply_window"})
+            continue
+        if dry_run:
+            results.append({"comment_id": cid, "status": "dry_run_match", "username": comment["username"]})
+            continue
+        if not claim_comment(db_path, cid, media_id, product_id):
+            results.append({"comment_id": cid, "status": "already_processed"})
+            continue
+        try:
+            message = build_private_reply(product["title"], product["affiliate_url"], disclosure or "Affiliate link: I may earn a commission if you purchase.")
+            reply_id = send_private_reply(cid, message)
+            finish_comment(db_path, cid, response_id=reply_id)
+            results.append({"comment_id": cid, "status": "sent", "reply_id": reply_id})
+        except Exception as exc:
+            finish_comment(db_path, cid, error=str(exc))
+            results.append({"comment_id": cid, "status": "failed", "error": str(exc)})
+    return {"media_id": str(media_id), "comments_seen": len(comments), "matches": results}
