@@ -153,7 +153,7 @@ def fetch_media_comments(media_id, access_token=None, graph_version=None, max_pa
     version = graph_version or os.getenv("META_GRAPH_VERSION", "v27.0")
     if not token:
         raise RuntimeError("META_IG_ACCESS_TOKEN is not configured.")
-    if not re.fullmatch(r"v\\d+\\.\\d+", version):
+    if not re.fullmatch(r"v\d+\.\d+", version):
         raise ValueError("Invalid Meta Graph API version.")
     base = f"https://graph.facebook.com/{version}/{urllib.parse.quote(str(media_id), safe='')}/comments"
     params = {"fields": "id,text,timestamp,username,from", "limit": "100", "access_token": token}
@@ -213,12 +213,11 @@ def scan_registered_reel(db_path, media_id, product_id, keywords=None, disclosur
         if not within_private_reply_window(comment["timestamp"]):
             results.append({"comment_id": cid, "status": "outside_reply_window"})
             continue
+        if dry_run:
+            results.append({"comment_id": cid, "status": "dry_run_match", "username": comment["username"]})
+            continue
         if not claim_comment(db_path, cid, media_id, product_id):
             results.append({"comment_id": cid, "status": "already_processed"})
-            continue
-        if dry_run:
-            finish_comment(db_path, cid, error="Dry run: no message sent.")
-            results.append({"comment_id": cid, "status": "dry_run_match", "username": comment["username"]})
             continue
         try:
             message = build_private_reply(product["title"], product["affiliate_url"], disclosure or "Affiliate link: I may earn a commission if you purchase.")
