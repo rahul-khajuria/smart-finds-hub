@@ -81,3 +81,7 @@ python -m unittest discover -s tests -v
 GitHub Actions runs these checks on pushes and pull requests.
 
 See [docs/AUTOMATION.md](docs/AUTOMATION.md) for the architecture and remaining integrations.
+
+## Account setup and integration readiness
+
+Follow [the zero-cost account setup runbook](docs/ACCOUNT-SETUP-ZERO-COST.md) before connecting merchant or social accounts. It explains the Meesho Creator Club check, Meta professional-account/OAuth setup, Pinterest Trial vs Standard access, Flipkart onboarding, and Claude/GitHub repository access. Credentials must stay local or in a secret manager; never commit them or share them in chat.
