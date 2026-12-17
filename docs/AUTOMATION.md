@@ -56,3 +56,7 @@ python -m unittest discover -s tests -v
 ```
 
 GitHub Actions is configured to run compile and unit checks.
+
+## Account onboarding and implementation boundary
+
+See [ACCOUNT-SETUP-ZERO-COST.md](ACCOUNT-SETUP-ZERO-COST.md) for the exact account-owner steps. The codebase currently has a Meesho-specific Instagram Reel publisher/comment-reply foundation, but it is not authorized against the user's live account. Facebook Page publishing and Pinterest publishing are not connected. Pinterest Business status alone is not API authorization; Trial access creates sandbox-only Pins, and Standard access is needed for public production Pins. Flipkart is not enabled in the product schema yet. Do not enable any live channel until its own OAuth authorization and test publish have succeeded.
