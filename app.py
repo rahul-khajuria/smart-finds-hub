@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
+from smartfinds.agent import parse_instruction, process_candidates
 
 ROOT=Path(__file__).resolve().parent
 DB=Path(os.environ.get("SMART_FINDS_DB", ROOT/"data"/"smart_finds.sqlite3"))
@@ -101,6 +102,12 @@ class Handler(BaseHTTPRequestHandler):
             b=f.read_bytes(); self.send_response(200); self.send_header("Content-Type","text/html; charset=utf-8")
             self.send_header("Content-Length",str(len(b))); self.end_headers(); return self.wfile.write(b)
         if path=="/health": return self.sendj({"ok":True,"mode":"local","merchants":sorted(MERCHANTS),"social_channels":["instagram","facebook","pinterest"]})
+        if path=="/api/agent/status":
+            with dbopen() as d:
+                total=d.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+                ready=d.execute("SELECT COUNT(*) FROM products WHERE affiliate_url != \"\"").fetchone()[0]
+                published=d.execute("SELECT COUNT(*) FROM products WHERE status = \"published\"").fetchone()[0]
+            return self.sendj({"products":total,"affiliate_ready":ready,"published":published,"paid_services_allowed":False,"publishing_enabled":False,"video_mode":"local_ffmpeg_espeak"})
         if path=="/api/products":
             with dbopen() as d: rows=d.execute("SELECT * FROM products ORDER BY created_at DESC").fetchall()
             return self.sendj({"products":[item(r) for r in rows]})
@@ -117,6 +124,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path=urlparse(self.path).path
         try:
+            if path=="/api/agent/plan":
+                plan=parse_instruction(self.body().get("prompt",""))
+                with dbopen() as d:
+                    plan["catalog_products"]=d.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+                    plan["already_used_products"]=d.execute("SELECT COUNT(*) FROM products WHERE status IN (\"approved\",\"published\",\"archived\")").fetchone()[0]
+                return self.sendj({"plan":plan})
+            if path=="/api/agent/candidates":
+                data=self.body()
+                result=process_candidates(DB,data.get("candidates",[]),data.get("limit",100))
+                return self.sendj(result,201)
             if path=="/api/products":
                 p=clean(self.body()); pid=str(uuid.uuid4()); t=stamp()
                 with dbopen() as d:
