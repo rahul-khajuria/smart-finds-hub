@@ -35,6 +35,7 @@ Keep the server bound to 127.0.0.1. Do not expose it directly to the public inte
    ```bash
    python3 -m compileall -q app.py smartfinds scripts
    python3 -m unittest discover -s tests -v
+python3 scripts/run_scheduler.py
    ```
 
 The SQLite database is created in data/smart_finds.sqlite3 and is excluded from Git.
@@ -85,9 +86,12 @@ Claude Code, if separately available to your plan/account and installed locally,
 - First use dry-run mode. A post is successful only when the official API returns a real platform post ID/permalink.
 - Never test by sending unsolicited DMs or publishing unreviewed content.
 
-### Stage 6 — scheduling and analytics (later)
-- Test schedule creation, timezone handling, retries, and pause/resume locally.
-- Import official affiliate reports for conversions and commissions.
+### Stage 6 — scheduling and analytics
+- Approve a product, add a future schedule in the dashboard, and confirm it appears in the queue.
+- Cancel a queued item and confirm its state changes to cancelled.
+- For a due-item test, create a schedule in the past and run `python3 scripts/run_scheduler.py`; it should become `ready_for_manual_publish`, never `published`.
+- Import an official report CSV using `merchant,report_date,clicks,orders,commission_inr` headers. Optional `product_url` attaches metrics to a catalog item.
+- Import the same CSV twice; duplicate rows should be skipped.
 - Do not count outbound clicks as orders or earnings.
 
 ## What should be configured where?
@@ -109,3 +113,12 @@ Claude Code, if separately available to your plan/account and installed locally,
 - Actual publishing requires eligible accounts, approved permissions, tokens, and platform-side test results.
 - The current one-prompt parser is deterministic and offline; it is not an autonomous web-research agent.
 - Local SQLite data stays on the Mac unless the user explicitly configures a secure backup/sync method.
+
+
+## Schedule worker behavior
+
+`python3 scripts/run_scheduler.py` processes due queue items once. `python3 scripts/run_scheduler.py --watch` polls every 30 seconds while the Mac is awake. This worker intentionally moves due items to `ready_for_manual_publish`; it does not call Instagram, Facebook, or Pinterest. Automatic publishing remains disabled until each official platform adapter is implemented, authorized, and tested.
+
+## Affiliate report CSV
+
+Use one merchant per row and only export data from that merchant's official affiliate reporting tool. Required columns: `merchant,report_date,clicks,orders,commission_inr`. Optional `product_url` must exactly match a product URL already in the catalog and the same merchant. Re-imported identical rows are deduplicated. Report formats from Amazon, Meesho, and Flipkart vary; normalize them to this documented schema before importing. Do not upload reports containing customer names, addresses, phone numbers, or other personal information.
