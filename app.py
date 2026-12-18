@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Local-first multi-merchant Smart Finds Hub workspace."""
-import csv, io, json, os, re, sqlite3, uuid
+import csv, hashlib, io, json, os, re, sqlite3, uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -38,6 +38,12 @@ def dbopen():
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
       FOREIGN KEY(product_id) REFERENCES products(id))""")
     db.execute("CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_posts(status,scheduled_at)")
+    db.execute("""CREATE TABLE IF NOT EXISTS affiliate_report_rows (
+      id TEXT PRIMARY KEY, import_key TEXT NOT NULL UNIQUE, merchant TEXT NOT NULL,
+      product_id TEXT, report_date TEXT NOT NULL, clicks INTEGER NOT NULL DEFAULT 0,
+      orders INTEGER NOT NULL DEFAULT 0, commission_inr REAL NOT NULL DEFAULT 0,
+      imported_at TEXT NOT NULL,
+      FOREIGN KEY(product_id) REFERENCES products(id))""")
     db.execute("""CREATE TABLE IF NOT EXISTS instagram_reels (
       media_id TEXT PRIMARY KEY, product_id TEXT NOT NULL, keyword TEXT NOT NULL DEFAULT 'link',
       status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL,
@@ -130,7 +136,9 @@ class Handler(BaseHTTPRequestHandler):
                 ready=d.execute("SELECT COUNT(*) FROM products WHERE affiliate_url != ''").fetchone()[0]
                 statuses=[dict(r) for r in d.execute("SELECT status,COUNT(*) AS count FROM products GROUP BY status").fetchall()]
                 queue=[dict(r) for r in d.execute("SELECT status,COUNT(*) AS count FROM scheduled_posts GROUP BY status").fetchall()]
-            return self.sendj({"products":products,"affiliate_ready":ready,"product_statuses":statuses,"schedule_statuses":queue,"note":"Orders and commissions must come from official affiliate reports; clicks are not conversions."})
+                totals=dict(d.execute("SELECT COALESCE(SUM(clicks),0) clicks,COALESCE(SUM(orders),0) orders,COALESCE(SUM(commission_inr),0) commission_inr FROM affiliate_report_rows").fetchone())
+                merchant_totals=[dict(r) for r in d.execute("SELECT merchant,SUM(clicks) clicks,SUM(orders) orders,SUM(commission_inr) commission_inr FROM affiliate_report_rows GROUP BY merchant").fetchall()]
+            return self.sendj({"products":products,"affiliate_ready":ready,"product_statuses":statuses,"schedule_statuses":queue,"affiliate_totals":totals,"merchant_totals":merchant_totals,"note":"Totals reflect only rows imported from your official affiliate reports. Clicks are not conversions."})
         if path=="/api/instagram/reels":
             with dbopen() as d:
                 rows=d.execute("""SELECT r.media_id,r.product_id,r.keyword,r.status,r.created_at,p.title,p.affiliate_url
@@ -154,6 +162,38 @@ class Handler(BaseHTTPRequestHandler):
                 data=self.body()
                 result=process_candidates(DB,data.get("candidates",[]),data.get("limit",100))
                 return self.sendj(result,201)
+            if path=="/api/analytics/import-csv":
+                raw=str(self.body().get("csv",""))
+                reader=csv.DictReader(io.StringIO(raw))
+                required={"merchant","report_date","clicks","orders","commission_inr"}
+                if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
+                    raise ValueError("Required CSV headers: merchant, report_date, clicks, orders, commission_inr. Optional: product_url.")
+                imported=0; skipped=0; errors=[]
+                with dbopen() as d:
+                    for line,row in enumerate(reader,2):
+                        try:
+                            merchant=str(row.get("merchant","")).strip().lower()
+                            if merchant not in ("amazon","meesho","flipkart"): raise ValueError("Unsupported merchant.")
+                            day=str(row.get("report_date","")).strip()
+                            datetime.fromisoformat(day)
+                            clicks=int(row.get("clicks") or 0); orders=int(row.get("orders") or 0); commission=float(row.get("commission_inr") or 0)
+                            if min(clicks,orders,commission)<0: raise ValueError("Metrics cannot be negative.")
+                            product_id=None
+                            product_url_value=str(row.get("product_url","")).strip()
+                            if product_url_value:
+                                match=d.execute("SELECT id,merchant FROM products WHERE product_url=?",(product_url_value,)).fetchone()
+                                if not match: raise ValueError("product_url does not match a catalog item.")
+                                if match["merchant"]!=merchant: raise ValueError("Report merchant does not match catalog merchant.")
+                                product_id=match["id"]
+                            canonical="|".join([merchant,day,str(clicks),str(orders),str(commission),product_url_value])
+                            key=hashlib.sha256(canonical.encode()).hexdigest()
+                            cur=d.execute("""INSERT OR IGNORE INTO affiliate_report_rows
+                              (id,import_key,merchant,product_id,report_date,clicks,orders,commission_inr,imported_at)
+                              VALUES(?,?,?,?,?,?,?,?,?)""",(str(uuid.uuid4()),key,merchant,product_id,day,clicks,orders,commission,stamp()))
+                            if cur.rowcount: imported+=1
+                            else: skipped+=1
+                        except Exception as exc: errors.append({"line":line,"error":str(exc)})
+                return self.sendj({"imported":imported,"skipped_duplicates":skipped,"errors":errors})
             if path=="/api/scheduled":
                 data=self.body(); product_id=str(data.get("product_id","")); platform=str(data.get("platform","")).lower(); when=str(data.get("scheduled_at","")).strip()
                 if platform not in ("instagram","facebook","pinterest"): raise ValueError("Choose Instagram, Facebook, or Pinterest.")
