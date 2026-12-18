@@ -81,3 +81,23 @@ python -m unittest discover -s tests -v
 GitHub Actions runs these checks on pushes and pull requests.
 
 See [docs/AUTOMATION.md](docs/AUTOMATION.md) for the architecture and remaining integrations. For the Mac-first setup, zero-cost Claude Pro workflow, and staged test checklist, see [docs/LOCAL-SETUP-AND-TEST-PLAN.md](docs/LOCAL-SETUP-AND-TEST-PLAN.md).
+
+
+## Official social publisher adapters (dry-run first)
+
+The `smartfinds.social_publishers` module contains standard-library-only adapters for:
+- Facebook Page Feed posts (Page access token and `pages_manage_posts` permission).
+- Pinterest image Pins (OAuth token with `boards:read`, `boards:write`, `pins:read`, and `pins:write`).
+- Instagram Reels (Professional Instagram account linked to a Facebook Page, plus the applicable Meta publishing permissions).
+
+Every adapter defaults to dry-run. Live calls require both credentials and a separate explicit environment flag:
+- `SMARTFINDS_FB_PUBLISH_ENABLED=true`
+- `SMARTFINDS_PIN_PUBLISH_ENABLED=true`
+- `SMARTFINDS_IG_PUBLISH_ENABLED=true`
+
+Required local environment variables:
+- Facebook: `META_PAGE_ID`, `META_PAGE_ACCESS_TOKEN`
+- Instagram: `META_IG_USER_ID`, `META_IG_ACCESS_TOKEN` (the adapter accepts the Page token as a fallback)
+- Pinterest: `PINTEREST_ACCESS_TOKEN`
+
+Never commit tokens or paste them into chat. Start with dry-run and a test account/board. Pinterest Trial access may create Pins visible only to the creator; confirm access tier before treating a Pin as public. These adapters are currently standalone primitives: the scheduler does not invoke them automatically, and no live account authorization has been tested. The scheduler remains manual-handoff only.
