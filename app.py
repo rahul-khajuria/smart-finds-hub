@@ -158,6 +158,26 @@ class Handler(BaseHTTPRequestHandler):
                     plan["catalog_products"]=d.execute("SELECT COUNT(*) FROM products").fetchone()[0]
                     plan["already_used_products"]=d.execute("SELECT COUNT(*) FROM products WHERE status IN (\"approved\",\"published\",\"archived\")").fetchone()[0]
                 return self.sendj({"plan":plan})
+            if path=="/api/agent/claude-prompt":
+                data=self.body(); instruction=str(data.get("prompt","")).strip()
+                if not instruction: raise ValueError("Enter a product research instruction first.")
+                with dbopen() as d:
+                    existing=[dict(r) for r in d.execute("SELECT title,merchant,product_url FROM products").fetchall()]
+                prompt = (
+                    "You are helping prepare a compliant affiliate product research batch for Smart Finds Hub in India. "
+                    "Use only sources and product data the user is authorized to access; do not scrape marketplaces or bypass access controls. "
+                    "Never invent prices, discounts, ratings, stock, sales, reviews, specifications, or affiliate URLs. "
+                    "Do not create affiliate links. Return only candidate products with verifiable source URLs and publicly usable image URLs, "
+                    "and cite the source for each factual field. If a field cannot be verified, leave it blank. "
+                    "Avoid all existing products below by normalized product URL and title.\\n\\n"
+                    "USER REQUEST:\\n" + instruction + "\\n\\n"
+                    "EXISTING CATALOG (deduplicate against these):\\n" + json.dumps(existing,ensure_ascii=False) +
+                    "\\n\\nOUTPUT: Return CSV with exactly these headers: title,product_url,merchant,affiliate_network,affiliate_url,image_url,category,notes. "
+                    "Use merchant amazon/meesho/flipkart/other. Set affiliate_network=none and affiliate_url blank unless the user supplied a valid affiliate URL. "
+                    "Do not invent image URLs. Include a source URL in notes. Keep products relevant to India. "
+                    "The user will verify each row and paste their own affiliate link before approval."
+                )
+                return self.sendj({"prompt":prompt,"mode":"Claude Pro manual handoff","api_key_required":False,"paid_api_calls":False})
             if path=="/api/agent/candidates":
                 data=self.body()
                 result=process_candidates(DB,data.get("candidates",[]),data.get("limit",100))
