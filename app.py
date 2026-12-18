@@ -12,8 +12,8 @@ DB=Path(os.environ.get("SMART_FINDS_DB", ROOT/"data"/"smart_finds.sqlite3"))
 HOST=os.environ.get("SMART_FINDS_HOST","127.0.0.1")
 PORT=int(os.environ.get("SMART_FINDS_PORT","8787"))
 GENERIC_DISCLOSURE="Affiliate link: I may earn a commission if you buy through this link, at no extra cost to you."
-NETWORKS={"amazon":"Amazon Associates","meesho":"Meesho Affiliate","none":"No affiliate link"}
-MERCHANTS={"amazon","meesho","other"}
+NETWORKS={"amazon":"Amazon Associates","meesho":"Meesho Affiliate","flipkart":"Flipkart Affiliate","none":"No affiliate link"}
+MERCHANTS={"amazon","meesho","flipkart","other"}
 
 def stamp(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 def dbopen():
@@ -49,10 +49,13 @@ def clean(p):
     title=str(p.get("title","")).strip()
     if not title: raise ValueError("Product title is required.")
     merchant=str(p.get("merchant") or "amazon").lower().strip()
-    if merchant not in MERCHANTS: raise ValueError("Merchant must be Amazon, Meesho, or Other.")
+    if merchant not in MERCHANTS: raise ValueError("Merchant must be Amazon, Meesho, Flipkart, or Other.")
     product_url=url(p.get("product_url") or p.get("amazon_url"),"Product URL")
-    network=str(p.get("affiliate_network") or ("amazon" if merchant=="amazon" else "meesho" if merchant=="meesho" else "none")).lower()
+    network=str(p.get("affiliate_network") or ("amazon" if merchant=="amazon" else "meesho" if merchant=="meesho" else "flipkart" if merchant=="flipkart" else "none")).lower()
     if network not in NETWORKS: raise ValueError("Unsupported affiliate network.")
+    expected_network={"amazon":"amazon","meesho":"meesho","flipkart":"flipkart"}.get(merchant)
+    if expected_network and network not in (expected_network,"none"):
+        raise ValueError("Affiliate network must match the selected merchant, or choose No affiliate link.")
     affiliate_url=url(p.get("affiliate_url"),"Affiliate URL",required=False)
     if network!="none" and not affiliate_url: raise ValueError("Add your generated affiliate URL or select No affiliate link.")
     if network=="none": affiliate_url=""
@@ -69,7 +72,7 @@ def draft(p):
     base=("A find to explore in "+category.lower()+": "+title+". "
           "Check the product listing for current specifications, price, availability, and seller details.")
     if p.get("notes"): base+="\n\nDetails to verify: "+p["notes"]
-    disclosure=(("As an Amazon Associate I earn from qualifying purchases. #ad" if p.get("affiliate_network")=="amazon" else GENERIC_DISCLOSURE) if p.get("affiliate_url") else "No affiliate link added yet. Add and verify one before sharing.")
+    disclosure=(("As an Amazon Associate I earn from qualifying purchases. #ad" if p.get("affiliate_network")=="amazon" else "This post contains a Flipkart affiliate link. I may earn a commission from qualifying purchases. #ad" if p.get("affiliate_network")=="flipkart" else GENERIC_DISCLOSURE) if p.get("affiliate_url") else "No affiliate link added yet. Add and verify one before sharing.")
     caption=base+"\n\n"+disclosure
     tags=["#SmartFindsHub","#"+re.sub(r"[^A-Za-z0-9]","",category.title())+"Finds"]
     return {
