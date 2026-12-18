@@ -80,4 +80,4 @@ python -m unittest discover -s tests -v
 
 GitHub Actions runs these checks on pushes and pull requests.
 
-See [docs/AUTOMATION.md](docs/AUTOMATION.md) for the architecture and remaining integrations.
+See [docs/AUTOMATION.md](docs/AUTOMATION.md) for the architecture and remaining integrations. For the Mac-first setup, zero-cost Claude Pro workflow, and staged test checklist, see [docs/LOCAL-SETUP-AND-TEST-PLAN.md](docs/LOCAL-SETUP-AND-TEST-PLAN.md).
