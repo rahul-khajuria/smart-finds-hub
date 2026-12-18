@@ -32,6 +32,12 @@ def dbopen():
     ]:
         if name not in cols: db.execute("ALTER TABLE products ADD COLUMN "+name+" "+ddl)
     db.execute("UPDATE products SET product_url=amazon_url WHERE product_url=''")
+    db.execute("""CREATE TABLE IF NOT EXISTS scheduled_posts (
+      id TEXT PRIMARY KEY, product_id TEXT NOT NULL, platform TEXT NOT NULL, scheduled_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'scheduled', attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT DEFAULT '',
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      FOREIGN KEY(product_id) REFERENCES products(id))""")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_posts(status,scheduled_at)")
     db.execute("""CREATE TABLE IF NOT EXISTS instagram_reels (
       media_id TEXT PRIMARY KEY, product_id TEXT NOT NULL, keyword TEXT NOT NULL DEFAULT 'link',
       status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL,
@@ -114,6 +120,17 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/api/products":
             with dbopen() as d: rows=d.execute("SELECT * FROM products ORDER BY created_at DESC").fetchall()
             return self.sendj({"products":[item(r) for r in rows]})
+        if path=="/api/scheduled":
+            with dbopen() as d:
+                rows=d.execute("""SELECT s.*,p.title,p.merchant,p.affiliate_url FROM scheduled_posts s JOIN products p ON p.id=s.product_id ORDER BY s.scheduled_at""").fetchall()
+            return self.sendj({"scheduled":[dict(r) for r in rows]})
+        if path=="/api/analytics/summary":
+            with dbopen() as d:
+                products=d.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+                ready=d.execute("SELECT COUNT(*) FROM products WHERE affiliate_url != ''").fetchone()[0]
+                statuses=[dict(r) for r in d.execute("SELECT status,COUNT(*) AS count FROM products GROUP BY status").fetchall()]
+                queue=[dict(r) for r in d.execute("SELECT status,COUNT(*) AS count FROM scheduled_posts GROUP BY status").fetchall()]
+            return self.sendj({"products":products,"affiliate_ready":ready,"product_statuses":statuses,"schedule_statuses":queue,"note":"Orders and commissions must come from official affiliate reports; clicks are not conversions."})
         if path=="/api/instagram/reels":
             with dbopen() as d:
                 rows=d.execute("""SELECT r.media_id,r.product_id,r.keyword,r.status,r.created_at,p.title,p.affiliate_url
@@ -137,6 +154,22 @@ class Handler(BaseHTTPRequestHandler):
                 data=self.body()
                 result=process_candidates(DB,data.get("candidates",[]),data.get("limit",100))
                 return self.sendj(result,201)
+            if path=="/api/scheduled":
+                data=self.body(); product_id=str(data.get("product_id","")); platform=str(data.get("platform","")).lower(); when=str(data.get("scheduled_at","")).strip()
+                if platform not in ("instagram","facebook","pinterest"): raise ValueError("Choose Instagram, Facebook, or Pinterest.")
+                try: due=datetime.fromisoformat(when.replace("Z","+00:00"))
+                except Exception: raise ValueError("scheduled_at must be an ISO-8601 date/time with timezone.")
+                if due.tzinfo is None: raise ValueError("Schedule time must include a timezone offset.")
+                with dbopen() as d:
+                    row=d.execute("SELECT status,affiliate_url,content_json FROM products WHERE id=?",(product_id,)).fetchone()
+                    if not row: raise ValueError("Product not found.")
+                    if not row["affiliate_url"]: raise ValueError("Add a verified affiliate URL before scheduling.")
+                    if row["status"] != "approved": raise ValueError("Approve the product content before scheduling.")
+                    content=json.loads(row["content_json"] or "{}")
+                    if content.get("publishing_blocked"): raise ValueError("Content is blocked from publishing.")
+                    sid=str(uuid.uuid4()); now=stamp()
+                    d.execute("INSERT INTO scheduled_posts(id,product_id,platform,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES(?,?,?,?, 'scheduled',0,'',?,?)",(sid,product_id,platform,due.astimezone(timezone.utc).isoformat(),now,now))
+                return self.sendj({"id":sid,"status":"scheduled","message":"Queued locally. The worker will only mark it ready; publishing remains disabled."},201)
             if path=="/api/products":
                 p=clean(self.body()); pid=str(uuid.uuid4()); t=stamp()
                 with dbopen() as d:
@@ -189,6 +222,11 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e: return self.sendj({"error":"Server error: "+str(e)},500)
         return self.sendj({"error":"Not found"},404)
     def do_PATCH(self):
+        cancel=re.fullmatch(r"/api/scheduled/([0-9a-f-]+)/cancel",urlparse(self.path).path)
+        if cancel:
+            with dbopen() as d:
+                cur=d.execute("UPDATE scheduled_posts SET status='cancelled',updated_at=? WHERE id=? AND status='scheduled'",(stamp(),cancel.group(1)))
+            return self.sendj({"cancelled":cur.rowcount==1},200 if cur.rowcount else 409)
         m=re.fullmatch(r"/api/products/([0-9a-f-]+)/status",urlparse(self.path).path)
         if not m: return self.sendj({"error":"Not found"},404)
         try:
