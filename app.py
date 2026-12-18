@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Local-first multi-merchant Smart Finds Hub workspace."""
-import csv, io, json, os, re, sqlite3, uuid
+import csv, hashlib, io, json, os, re, sqlite3, uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -12,8 +12,8 @@ DB=Path(os.environ.get("SMART_FINDS_DB", ROOT/"data"/"smart_finds.sqlite3"))
 HOST=os.environ.get("SMART_FINDS_HOST","127.0.0.1")
 PORT=int(os.environ.get("SMART_FINDS_PORT","8787"))
 GENERIC_DISCLOSURE="Affiliate link: I may earn a commission if you buy through this link, at no extra cost to you."
-NETWORKS={"amazon":"Amazon Associates","meesho":"Meesho Affiliate","none":"No affiliate link"}
-MERCHANTS={"amazon","meesho","other"}
+NETWORKS={"amazon":"Amazon Associates","meesho":"Meesho Affiliate","flipkart":"Flipkart Affiliate","none":"No affiliate link"}
+MERCHANTS={"amazon","meesho","flipkart","other"}
 
 def stamp(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 def dbopen():
@@ -32,6 +32,18 @@ def dbopen():
     ]:
         if name not in cols: db.execute("ALTER TABLE products ADD COLUMN "+name+" "+ddl)
     db.execute("UPDATE products SET product_url=amazon_url WHERE product_url=''")
+    db.execute("""CREATE TABLE IF NOT EXISTS scheduled_posts (
+      id TEXT PRIMARY KEY, product_id TEXT NOT NULL, platform TEXT NOT NULL, scheduled_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'scheduled', attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT DEFAULT '',
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      FOREIGN KEY(product_id) REFERENCES products(id))""")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_posts(status,scheduled_at)")
+    db.execute("""CREATE TABLE IF NOT EXISTS affiliate_report_rows (
+      id TEXT PRIMARY KEY, import_key TEXT NOT NULL UNIQUE, merchant TEXT NOT NULL,
+      product_id TEXT, report_date TEXT NOT NULL, clicks INTEGER NOT NULL DEFAULT 0,
+      orders INTEGER NOT NULL DEFAULT 0, commission_inr REAL NOT NULL DEFAULT 0,
+      imported_at TEXT NOT NULL,
+      FOREIGN KEY(product_id) REFERENCES products(id))""")
     db.execute("""CREATE TABLE IF NOT EXISTS instagram_reels (
       media_id TEXT PRIMARY KEY, product_id TEXT NOT NULL, keyword TEXT NOT NULL DEFAULT 'link',
       status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL,
@@ -49,10 +61,13 @@ def clean(p):
     title=str(p.get("title","")).strip()
     if not title: raise ValueError("Product title is required.")
     merchant=str(p.get("merchant") or "amazon").lower().strip()
-    if merchant not in MERCHANTS: raise ValueError("Merchant must be Amazon, Meesho, or Other.")
+    if merchant not in MERCHANTS: raise ValueError("Merchant must be Amazon, Meesho, Flipkart, or Other.")
     product_url=url(p.get("product_url") or p.get("amazon_url"),"Product URL")
-    network=str(p.get("affiliate_network") or ("amazon" if merchant=="amazon" else "meesho" if merchant=="meesho" else "none")).lower()
+    network=str(p.get("affiliate_network") or ("amazon" if merchant=="amazon" else "meesho" if merchant=="meesho" else "flipkart" if merchant=="flipkart" else "none")).lower()
     if network not in NETWORKS: raise ValueError("Unsupported affiliate network.")
+    expected_network={"amazon":"amazon","meesho":"meesho","flipkart":"flipkart"}.get(merchant)
+    if expected_network and network not in (expected_network,"none"):
+        raise ValueError("Affiliate network must match the selected merchant, or choose No affiliate link.")
     affiliate_url=url(p.get("affiliate_url"),"Affiliate URL",required=False)
     if network!="none" and not affiliate_url: raise ValueError("Add your generated affiliate URL or select No affiliate link.")
     if network=="none": affiliate_url=""
@@ -69,7 +84,7 @@ def draft(p):
     base=("A find to explore in "+category.lower()+": "+title+". "
           "Check the product listing for current specifications, price, availability, and seller details.")
     if p.get("notes"): base+="\n\nDetails to verify: "+p["notes"]
-    disclosure=(("As an Amazon Associate I earn from qualifying purchases. #ad" if p.get("affiliate_network")=="amazon" else GENERIC_DISCLOSURE) if p.get("affiliate_url") else "No affiliate link added yet. Add and verify one before sharing.")
+    disclosure=(("As an Amazon Associate I earn from qualifying purchases. #ad" if p.get("affiliate_network")=="amazon" else "This post contains a Flipkart affiliate link. I may earn a commission from qualifying purchases. #ad" if p.get("affiliate_network")=="flipkart" else GENERIC_DISCLOSURE) if p.get("affiliate_url") else "No affiliate link added yet. Add and verify one before sharing.")
     caption=base+"\n\n"+disclosure
     tags=["#SmartFindsHub","#"+re.sub(r"[^A-Za-z0-9]","",category.title())+"Finds"]
     return {
@@ -111,6 +126,19 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/api/products":
             with dbopen() as d: rows=d.execute("SELECT * FROM products ORDER BY created_at DESC").fetchall()
             return self.sendj({"products":[item(r) for r in rows]})
+        if path=="/api/scheduled":
+            with dbopen() as d:
+                rows=d.execute("""SELECT s.*,p.title,p.merchant,p.affiliate_url FROM scheduled_posts s JOIN products p ON p.id=s.product_id ORDER BY s.scheduled_at""").fetchall()
+            return self.sendj({"scheduled":[dict(r) for r in rows]})
+        if path=="/api/analytics/summary":
+            with dbopen() as d:
+                products=d.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+                ready=d.execute("SELECT COUNT(*) FROM products WHERE affiliate_url != ''").fetchone()[0]
+                statuses=[dict(r) for r in d.execute("SELECT status,COUNT(*) AS count FROM products GROUP BY status").fetchall()]
+                queue=[dict(r) for r in d.execute("SELECT status,COUNT(*) AS count FROM scheduled_posts GROUP BY status").fetchall()]
+                totals=dict(d.execute("SELECT COALESCE(SUM(clicks),0) clicks,COALESCE(SUM(orders),0) orders,COALESCE(SUM(commission_inr),0) commission_inr FROM affiliate_report_rows").fetchone())
+                merchant_totals=[dict(r) for r in d.execute("SELECT merchant,SUM(clicks) clicks,SUM(orders) orders,SUM(commission_inr) commission_inr FROM affiliate_report_rows GROUP BY merchant").fetchall()]
+            return self.sendj({"products":products,"affiliate_ready":ready,"product_statuses":statuses,"schedule_statuses":queue,"affiliate_totals":totals,"merchant_totals":merchant_totals,"note":"Totals reflect only rows imported from your official affiliate reports. Clicks are not conversions."})
         if path=="/api/instagram/reels":
             with dbopen() as d:
                 rows=d.execute("""SELECT r.media_id,r.product_id,r.keyword,r.status,r.created_at,p.title,p.affiliate_url
@@ -130,10 +158,78 @@ class Handler(BaseHTTPRequestHandler):
                     plan["catalog_products"]=d.execute("SELECT COUNT(*) FROM products").fetchone()[0]
                     plan["already_used_products"]=d.execute("SELECT COUNT(*) FROM products WHERE status IN (\"approved\",\"published\",\"archived\")").fetchone()[0]
                 return self.sendj({"plan":plan})
+            if path=="/api/agent/claude-prompt":
+                data=self.body(); instruction=str(data.get("prompt","")).strip()
+                if not instruction: raise ValueError("Enter a product research instruction first.")
+                with dbopen() as d:
+                    existing=[dict(r) for r in d.execute("SELECT title,merchant,product_url FROM products").fetchall()]
+                prompt = (
+                    "You are helping prepare a compliant affiliate product research batch for Smart Finds Hub in India. "
+                    "Use only sources and product data the user is authorized to access; do not scrape marketplaces or bypass access controls. "
+                    "Never invent prices, discounts, ratings, stock, sales, reviews, specifications, or affiliate URLs. "
+                    "Do not create affiliate links. Return only candidate products with verifiable source URLs and publicly usable image URLs, "
+                    "and cite the source for each factual field. If a field cannot be verified, leave it blank. "
+                    "Avoid all existing products below by normalized product URL and title.\\n\\n"
+                    "USER REQUEST:\\n" + instruction + "\\n\\n"
+                    "EXISTING CATALOG (deduplicate against these):\\n" + json.dumps(existing,ensure_ascii=False) +
+                    "\\n\\nOUTPUT: Return CSV with exactly these headers: title,product_url,merchant,affiliate_network,affiliate_url,image_url,category,notes. "
+                    "Use merchant amazon/meesho/flipkart/other. Set affiliate_network=none and affiliate_url blank unless the user supplied a valid affiliate URL. "
+                    "Do not invent image URLs. Include a source URL in notes. Keep products relevant to India. "
+                    "The user will verify each row and paste their own affiliate link before approval."
+                )
+                return self.sendj({"prompt":prompt,"mode":"Claude Pro manual handoff","api_key_required":False,"paid_api_calls":False})
             if path=="/api/agent/candidates":
                 data=self.body()
                 result=process_candidates(DB,data.get("candidates",[]),data.get("limit",100))
                 return self.sendj(result,201)
+            if path=="/api/analytics/import-csv":
+                raw=str(self.body().get("csv",""))
+                reader=csv.DictReader(io.StringIO(raw))
+                required={"merchant","report_date","clicks","orders","commission_inr"}
+                if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
+                    raise ValueError("Required CSV headers: merchant, report_date, clicks, orders, commission_inr. Optional: product_url.")
+                imported=0; skipped=0; errors=[]
+                with dbopen() as d:
+                    for line,row in enumerate(reader,2):
+                        try:
+                            merchant=str(row.get("merchant","")).strip().lower()
+                            if merchant not in ("amazon","meesho","flipkart"): raise ValueError("Unsupported merchant.")
+                            day=str(row.get("report_date","")).strip()
+                            datetime.fromisoformat(day)
+                            clicks=int(row.get("clicks") or 0); orders=int(row.get("orders") or 0); commission=float(row.get("commission_inr") or 0)
+                            if min(clicks,orders,commission)<0: raise ValueError("Metrics cannot be negative.")
+                            product_id=None
+                            product_url_value=str(row.get("product_url","")).strip()
+                            if product_url_value:
+                                match=d.execute("SELECT id,merchant FROM products WHERE product_url=?",(product_url_value,)).fetchone()
+                                if not match: raise ValueError("product_url does not match a catalog item.")
+                                if match["merchant"]!=merchant: raise ValueError("Report merchant does not match catalog merchant.")
+                                product_id=match["id"]
+                            canonical="|".join([merchant,day,str(clicks),str(orders),str(commission),product_url_value])
+                            key=hashlib.sha256(canonical.encode()).hexdigest()
+                            cur=d.execute("""INSERT OR IGNORE INTO affiliate_report_rows
+                              (id,import_key,merchant,product_id,report_date,clicks,orders,commission_inr,imported_at)
+                              VALUES(?,?,?,?,?,?,?,?,?)""",(str(uuid.uuid4()),key,merchant,product_id,day,clicks,orders,commission,stamp()))
+                            if cur.rowcount: imported+=1
+                            else: skipped+=1
+                        except Exception as exc: errors.append({"line":line,"error":str(exc)})
+                return self.sendj({"imported":imported,"skipped_duplicates":skipped,"errors":errors})
+            if path=="/api/scheduled":
+                data=self.body(); product_id=str(data.get("product_id","")); platform=str(data.get("platform","")).lower(); when=str(data.get("scheduled_at","")).strip()
+                if platform not in ("instagram","facebook","pinterest"): raise ValueError("Choose Instagram, Facebook, or Pinterest.")
+                try: due=datetime.fromisoformat(when.replace("Z","+00:00"))
+                except Exception: raise ValueError("scheduled_at must be an ISO-8601 date/time with timezone.")
+                if due.tzinfo is None: raise ValueError("Schedule time must include a timezone offset.")
+                with dbopen() as d:
+                    row=d.execute("SELECT status,affiliate_url,content_json FROM products WHERE id=?",(product_id,)).fetchone()
+                    if not row: raise ValueError("Product not found.")
+                    if not row["affiliate_url"]: raise ValueError("Add a verified affiliate URL before scheduling.")
+                    if row["status"] != "approved": raise ValueError("Approve the product content before scheduling.")
+                    content=json.loads(row["content_json"] or "{}")
+                    if content.get("publishing_blocked"): raise ValueError("Content is blocked from publishing.")
+                    sid=str(uuid.uuid4()); now=stamp()
+                    d.execute("INSERT INTO scheduled_posts(id,product_id,platform,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES(?,?,?,?, 'scheduled',0,'',?,?)",(sid,product_id,platform,due.astimezone(timezone.utc).isoformat(),now,now))
+                return self.sendj({"id":sid,"status":"scheduled","message":"Queued locally. The worker will only mark it ready; publishing remains disabled."},201)
             if path=="/api/products":
                 p=clean(self.body()); pid=str(uuid.uuid4()); t=stamp()
                 with dbopen() as d:
@@ -186,6 +282,11 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e: return self.sendj({"error":"Server error: "+str(e)},500)
         return self.sendj({"error":"Not found"},404)
     def do_PATCH(self):
+        cancel=re.fullmatch(r"/api/scheduled/([0-9a-f-]+)/cancel",urlparse(self.path).path)
+        if cancel:
+            with dbopen() as d:
+                cur=d.execute("UPDATE scheduled_posts SET status='cancelled',updated_at=? WHERE id=? AND status='scheduled'",(stamp(),cancel.group(1)))
+            return self.sendj({"cancelled":cur.rowcount==1},200 if cur.rowcount else 409)
         m=re.fullmatch(r"/api/products/([0-9a-f-]+)/status",urlparse(self.path).path)
         if not m: return self.sendj({"error":"Not found"},404)
         try:

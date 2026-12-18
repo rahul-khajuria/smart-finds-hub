@@ -2,7 +2,7 @@
 
 ## Current implementation
 
-- One SQLite catalog supports Amazon, Meesho, and other merchant product records.
+- One SQLite catalog supports Amazon, Meesho, Flipkart, and other merchant product records.
 - Manual entry and CSV import are available in the local dashboard.
 - Merchant product URL and affiliate URL are separate fields. The app does not fabricate affiliate URLs.
 - Existing Amazon-only databases are migrated by adding merchant/product URL fields and retaining the old Amazon URL column.
@@ -30,7 +30,7 @@ Before a job can be marked published, the platform must return a real post ID an
 
 ## Affiliate programs
 
-Amazon and Meesho product links can be stored. The user must create/paste the affiliate URL from their own eligible account. This repository does not currently generate Meesho tracking links, fetch marketplace product catalogs, or import commission reports. Flipkart is not required for the current catalog and can be added as another merchant/network when the user joins its affiliate program.
+Amazon, Meesho, and Flipkart affiliate URLs can be stored separately. The user must create/paste the affiliate URL from their own eligible account; merchant/network mismatches are rejected. This repository does not generate tracking links, fetch marketplace product catalogs, or import commission reports automatically. Flipkart API access is not assumed merely because an affiliate account exists.
 
 Use only permitted product data sources and official program resources. Do not scrape Amazon or Meesho pages. Follow each program's current disclosure, image, link, and content rules. The generated generic affiliate disclosure is a draft and must be checked against each program's current terms.
 
@@ -40,7 +40,7 @@ The earlier analytics module records first-party outbound clicks. Clicks must ne
 
 ## Next integration steps
 
-1. Wire the review queue into the dashboard and API with idempotent jobs.
+1. Add Flipkart affiliate account verification and test-link workflow; then wire the review queue into the dashboard and API with idempotent jobs.
 2. Add official Meta publishing for Facebook Pages and eligible Instagram professional accounts.
 3. Add official Pinterest Pin publishing after app access is confirmed.
 4. Connect the separate Vercel website repository to the same canonical catalog.
