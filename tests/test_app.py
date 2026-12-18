@@ -83,5 +83,29 @@ class ProductWorkspaceTests(unittest.TestCase):
             app.DB = old_db
 
 
+    def test_flipkart_product_uses_its_own_affiliate_network(self):
+        product = app.clean({
+            "title": "Travel bottle", "merchant": "flipkart",
+            "product_url": "https://www.flipkart.com/example",
+            "affiliate_url": "https://affiliate.example.test/flipkart/ref",
+            "image_url": "https://images.example.test/bottle.jpg",
+        })
+        self.assertEqual(product["merchant"], "flipkart")
+        self.assertEqual(product["affiliate_network"], "flipkart")
+        self.assertEqual(product["amazon_url"], "")
+        content = app.draft(product)
+        self.assertIn("Flipkart affiliate link", content["disclosure"])
+        self.assertFalse(content["publishing_blocked"])
+
+    def test_rejects_cross_merchant_affiliate_network(self):
+        with self.assertRaisesRegex(ValueError, "must match"):
+            app.clean({
+                "title": "Wrong network", "merchant": "flipkart",
+                "product_url": "https://www.flipkart.com/example",
+                "affiliate_network": "amazon",
+                "affiliate_url": "https://amzn.to/example",
+                "image_url": "https://images.example.test/item.jpg",
+            })
+
 if __name__ == "__main__":
     unittest.main()
