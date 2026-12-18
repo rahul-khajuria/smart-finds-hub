@@ -4,7 +4,7 @@ Local-first affiliate content workspace for one canonical product catalog, platf
 
 ## Current workspace
 
-- Product intake for Amazon, Meesho, and other merchants.
+- Product intake for Amazon, Meesho, Flipkart, and other merchants.
 - Manual entry and CSV import.
 - Stores the merchant product URL separately from the affiliate URL. Amazon URLs remain backward-compatible with the earlier schema.
 - Generates separate Instagram, Facebook, and Pinterest draft copy locally (no paid AI API).
@@ -34,7 +34,7 @@ CSV headers:
 title,product_url,merchant,affiliate_network,affiliate_url,image_url,category,notes
 ```
 
-Allowed merchant values: `amazon`, `meesho`, `other`. Affiliate network values: `amazon`, `meesho`, `none`. Legacy CSV files using `amazon_url` are still accepted.
+Allowed merchant values: `amazon`, `meesho`, `flipkart`, `other`. Affiliate network values: `amazon`, `meesho`, `flipkart`, `none`. Amazon, Meesho, and Flipkart affiliate networks are kept separate; the app rejects cross-merchant affiliate-network mismatches. Legacy CSV files using `amazon_url` are still accepted.
 
 ## API
 
@@ -64,7 +64,7 @@ The website repository is separate and has not yet been connected to this catalo
 
 ## Affiliate and content safety
 
-- Paste affiliate URLs created by your own affiliate accounts; the app does not create Meesho or Amazon affiliate links automatically.
+- Paste affiliate URLs created by your own eligible affiliate accounts; the app does not fabricate Amazon, Meesho, or Flipkart affiliate links.
 - Do not scrape marketplace pages or copy images unless the source permits it.
 - Verify price, stock, product facts, image rights, and affiliate link before approval.
 - Do not invent ratings, discounts, sales numbers, reviews, or first-hand product use.
